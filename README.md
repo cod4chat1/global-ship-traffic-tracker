@@ -181,7 +181,13 @@ Implement `Provider.fetch()` in `src/ship_traffic/providers.py` for a licensed A
 ## Explicit weekly official-export fallback
 
 A weekly runner may add `--csv-fallback` to the existing PortWatch CLI command.
-This does not create a scheduler or enable bulk retrieval on ordinary daily runs.
+This does not create a second scheduler. The existing daily GitHub schedule also
+passes `--weekly-csv-fallback`: from Thursday onward in Malaysia time, the first
+primary acquisition failure may reserve one bulk fallback attempt for that ISO
+calendar week. Monday-Wednesday runs use the primary API only. Healthy primary
+feeds never reserve or download the backup. This moves the former Thursday
+10:00 MYT check into the existing daily job (nominally 08:00 MYT, subject to
+GitHub schedule delays), without changing the daily cron.
 After a primary API acquisition failure, it streams the official IMF cached CSV,
 validates all records and configured identities, and uses only observations in the
 requested date window. Daily observation dates remain distinct from weekly file
@@ -217,3 +223,40 @@ exports without that completeness evidence remain unsuitable for publication.
 Announced HTTP lengths are checked. Partial-history publication is verified by
 bounded post-write date/value/status readback; an uncertain result is not retried.
 The old port archive also fails strict Ningbo–Zhoushan identity resolution.
+
+### Weekly reservation and rollout
+
+The existing `Run_Log` stores a separate `weekly-imf-backup:YYYY-Www`
+reservation before the first bulk download, with a unique owning run and
+readback verification. Both failed feeds share it. The reservation survives
+fresh runners, later run-log updates and interruptions. A failed or uncertain
+attempt consumes the week too; it is not automatically retried or erased. This
+is deliberately conservative: a transient export outage may leave the backup
+unused until the next eligible week. Primary API runs continue daily.
+
+Google-enabled manual `--csv-fallback` runs obey the same weekly reservation,
+but can start before Thursday. Local non-Google explicit fallback remains a
+local-only diagnostic. Automatic weekly mode requires Google delivery, the
+existing main-branch GitHub workflow and its shared concurrency group. The
+ledger is not a distributed lock for independent Sheet writers; do not start
+another publisher. No credential, permission, paid service or second schedule
+is added. Existing byte limits, acquisition/validation deadlines, identity and
+count checks, actual observation dates, no-new-data gate, retained-history
+fingerprint/readback and the five independent backup locations are unchanged.
+
+Before deploying this version, inspect that week's workflow runs to exclude
+an already completed or uncertain equivalent fallback. Legacy successful
+`Run_Log` rows do not always identify CSV acquisition, so their silence cannot
+prove no backup occurred. If one occurred, defer activation until a new week
+or explicitly reconcile that reservation; do not guess. Recheck the main head,
+workflow and absence of overlapping runs. The prior chat-based weekly dispatcher
+should become read-only monitoring when this code is activated, rather than
+remain a second orchestrator. This repository does not change that automation.
+
+A malformed, overflowing or changed ledger, or uncertain reservation write,
+blocks acquisition without retrying or rewriting the ledger. Existing code
+holds report publication when the required history cannot be verified. A
+successful download or a reservation is not evidence of publication: confirm
+the exact workflow result and Sheet dates/values after activation. This local
+change does not resolve IMF reuse terms, source availability, publication lag
+or ambiguous/missing source locations.

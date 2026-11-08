@@ -82,6 +82,7 @@ class HistoryRecoveryTests(unittest.TestCase):
                 return [replace(x,source='IMF PortWatch',availability='available') for x in FixtureProvider().fetch(areas,start,final)]
             fallback.fetch.side_effect=fetch
             with (patch('ship_traffic.cli.PortWatchProvider.fetch',side_effect=RuntimeError('API unavailable')),
+                  patch('ship_traffic.cli.WeeklyFallbackGate.authorize',return_value='weekly-imf-backup:2026-W44'),
                   patch('ship_traffic.portwatch_csv.PortWatchCsvFallback',return_value=fallback),
                   patch('ship_traffic.sheet_history.read_snapshot',return_value=self.snapshot),
                   patch('ship_traffic.cli.write_outputs',return_value={'screenshot':'test.png'}),

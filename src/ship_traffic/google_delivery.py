@@ -33,6 +33,7 @@ RUN_LOG_HEADERS = [
     "Message",
 ]
 MALAYSIA_TIMEZONE = ZoneInfo("Asia/Kuala_Lumpur")
+WEEKLY_RESERVATION_PREFIX = "weekly-imf-backup:"
 
 
 def _credentials():
@@ -142,6 +143,8 @@ def merge_run_log_rows(
         row.extend([""] * (len(RUN_LOG_HEADERS) - len(row)))
         run_id = str(row[0]).strip()
         started_at = _parse_run_timestamp(row[1])
+        if run_id.startswith(WEEKLY_RESERVATION_PREFIX) and (started_at is None or run_id in records):
+            raise ValueError("Invalid/duplicate weekly reservation; Run_Log must not be rewritten")
         if not run_id or started_at is None:
             continue
         records[run_id] = (started_at, row)

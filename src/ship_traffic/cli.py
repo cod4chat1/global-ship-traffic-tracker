@@ -14,6 +14,7 @@ from .google_delivery import current_dashboard_date, deliver, sync_run_log
 from .providers import FixtureProvider, PortWatchProvider
 from .reporting import build_report_payload, write_outputs
 from .storage import Repository
+from .weekly_fallback import WeeklyFallbackGate, WeeklyFallbackStateError
 
 
 def classify_report_date(report_date: date, previous_report_date: date | None) -> str:
@@ -41,6 +42,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--output-dir", default=os.getenv("SHIP_TRAFFIC_OUTPUT_DIR", "artifacts"))
     run.add_argument("--csv-fallback", action="store_true",
                      help="Enable bounded official full-export fallback for this weekly run")
+    run.add_argument("--weekly-csv-fallback", action="store_true",
+                     help="After primary failure, reserve one CSV attempt per Malaysia week, Thursday onward")
     run.add_argument("--google", action="store_true", help="Deliver the report to Google Sheets and Drive")
     return parser
 
@@ -68,14 +71,19 @@ def run(args: argparse.Namespace) -> int:
     row_count = 0
     warning_count = 0
     report_date: date | None = None
+    preserve_run_log = False
     try:
         failed_feeds: list[str] = []
         source_health: dict[str, dict] = {}
         csv_fallback = None
         history_snapshot = None
-        if args.provider == "portwatch" and getattr(args, "csv_fallback", False):
-            from .portwatch_csv import PortWatchCsvFallback
-            csv_fallback = PortWatchCsvFallback(database_path.parent / "official_exports")
+        explicit_fallback = getattr(args, "csv_fallback", False)
+        weekly_fallback = getattr(args, "weekly_csv_fallback", False)
+        if weekly_fallback and (not args.google or args.provider != "portwatch"):
+            raise RuntimeError("Automatic weekly fallback requires PortWatch and Google delivery")
+        fallback_enabled = explicit_fallback or weekly_fallback
+        fallback_gate = (WeeklyFallbackGate(run_id, automatic=not explicit_fallback)
+                         if fallback_enabled and args.google else None)
         if args.provider == "portwatch":
             observations = []
             for area_type in ("strait", "port"):
@@ -92,8 +100,17 @@ def run(args: argparse.Namespace) -> int:
                 except RuntimeError as error:
                     source_health[area_type] = {"primary_api": "failed", "api_reason": str(error)}
                     try:
-                        if csv_fallback is None:
+                        if not fallback_enabled:
                             raise RuntimeError("Official CSV fallback not enabled for this run")
+                        if fallback_gate is not None:
+                            try:
+                                source_health[area_type]["weekly_reservation"] = fallback_gate.authorize()
+                            except WeeklyFallbackStateError:
+                                preserve_run_log = True
+                                raise
+                        if csv_fallback is None:
+                            from .portwatch_csv import PortWatchCsvFallback
+                            csv_fallback = PortWatchCsvFallback(database_path.parent / "official_exports")
                         typed_rows = csv_fallback.fetch(typed_areas, start_date, target_date)
                         observations.extend(typed_rows)
                         source_health[area_type].update(
@@ -356,7 +373,7 @@ def run(args: argparse.Namespace) -> int:
         repository.finish_run(
             run_id, completed.isoformat(), "failed", row_count, 1, str(error)
         )
-        if args.google:
+        if args.google and not preserve_run_log:
             try:
                 selected_date = (
                     report_date.isoformat()
