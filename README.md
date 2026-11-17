@@ -182,12 +182,12 @@ Implement `Provider.fetch()` in `src/ship_traffic/providers.py` for a licensed A
 
 A weekly runner may add `--csv-fallback` to the existing PortWatch CLI command.
 This does not create a second scheduler. The existing daily GitHub schedule also
-passes `--weekly-csv-fallback`: from Thursday onward in Malaysia time, the first
-primary acquisition failure may reserve one bulk fallback attempt for that ISO
-calendar week. Monday-Wednesday runs use the primary API only. Healthy primary
-feeds never reserve or download the backup. This moves the former Thursday
-10:00 MYT check into the existing daily job (nominally 08:00 MYT, subject to
-GitHub schedule delays), without changing the daily cron.
+passes `--weekly-csv-fallback`: on any day in Malaysia time, the first primary
+acquisition failure may reserve one bulk fallback attempt for that ISO calendar
+week. Healthy primary feeds never reserve or download the backup. The fallback
+stays inside the existing daily job (nominally 08:00 MYT, subject to GitHub
+schedule delays), without changing the daily cron. An early-week attempt
+consumes the weekly allowance even if the export is stale or unavailable.
 After a primary API acquisition failure, it streams the official IMF cached CSV,
 validates all records and configured identities, and uses only observations in the
 requested date window. Daily observation dates remain distinct from weekly file
@@ -234,8 +234,8 @@ attempt consumes the week too; it is not automatically retried or erased. This
 is deliberately conservative: a transient export outage may leave the backup
 unused until the next eligible week. Primary API runs continue daily.
 
-Google-enabled manual `--csv-fallback` runs obey the same weekly reservation,
-but can start before Thursday. Local non-Google explicit fallback remains a
+Google-enabled manual `--csv-fallback` runs obey the same weekly reservation
+and day eligibility. Local non-Google explicit fallback remains a
 local-only diagnostic. Automatic weekly mode requires Google delivery, the
 existing main-branch GitHub workflow and its shared concurrency group. The
 ledger is not a distributed lock for independent Sheet writers; do not start
@@ -260,3 +260,4 @@ successful download or a reservation is not evidence of publication: confirm
 the exact workflow result and Sheet dates/values after activation. This local
 change does not resolve IMF reuse terms, source availability, publication lag
 or ambiguous/missing source locations.
+

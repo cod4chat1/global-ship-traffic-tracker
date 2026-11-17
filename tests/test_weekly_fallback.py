@@ -72,14 +72,17 @@ class WeeklyGateTests(unittest.TestCase):
         self.assertEqual(week_key(datetime(2027, 1, 1, tzinfo=timezone.utc)), "2026-W53")
         with self.assertRaises(ValueError): week_key(datetime(2026, 11, 12))
 
-    def test_automatic_waits_until_thursday_manual_only_bypasses_day(self):
-        ledger = FakeLedger()
-        monday = datetime(2026, 11, 9, 0, tzinfo=timezone.utc)
-        with self.assertRaises(WeeklyFallbackUnavailable): ledger.gate(monday).authorize()
-        ledger.api.get.assert_not_called()
-        self.assertEqual(ledger.gate(monday, False).authorize(), "weekly-imf-backup:2026-W46")
-        with self.assertRaises(WeeklyFallbackUnavailable): ledger.gate(automatic=False).authorize()
-        self.assertEqual(ledger.api.values.return_value.update.call_count, 1)
+    def test_automatic_first_failure_is_eligible_every_day(self):
+        for day in range(9, 16):
+            with self.subTest(day=day):
+                ledger = FakeLedger()
+                now = datetime(2026, 11, day, 0, tzinfo=timezone.utc)
+                self.assertEqual(ledger.gate(now).authorize(), "weekly-imf-backup:2026-W46")
+                with self.assertRaises(WeeklyFallbackUnavailable):
+                    ledger.gate(now, False).authorize()
+                with self.assertRaises(WeeklyFallbackUnavailable):
+                    ledger.gate(datetime(2026, 11, 15, 15, tzinfo=timezone.utc)).authorize()
+                self.assertEqual(ledger.api.values.return_value.update.call_count, 1)
 
     def test_claim_readback_once_shared_by_both_feeds_and_fresh_runner(self):
         ledger = FakeLedger()
@@ -278,3 +281,4 @@ class WeeklyCliTests(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+

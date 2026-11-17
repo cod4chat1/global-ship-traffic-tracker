@@ -113,8 +113,6 @@ class WeeklyFallbackGate:
         now = self.clock()  # One wall-clock Malaysia week for this reservation.
         key = week_key(now)
         local = now.astimezone(MALAYSIA_TIMEZONE)
-        if self.automatic and local.weekday() < 3:
-            raise WeeklyFallbackUnavailable("Automatic weekly CSV fallback starts Thursday Malaysia time")
         if (os.getenv("GITHUB_ACTIONS") != "true"
                 or os.getenv("GITHUB_REPOSITORY") != "cod4chat1/global-ship-traffic-tracker"
                 or os.getenv("GITHUB_WORKFLOW") != "Daily ship traffic update"
@@ -157,3 +155,4 @@ class WeeklyFallbackGate:
         self.reservation_id = marker
         self._authorized = True
         return marker
+
