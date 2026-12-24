@@ -78,3 +78,71 @@ class LosAngelesTests(unittest.TestCase):
         self.assertEqual(result, "unchanged")
         ranges = [item["range"] for item in values.batchUpdate.call_args.kwargs["body"]["data"]]
         self.assertEqual(ranges, ["'Los Angeles Monthly'!B6", "'Los Angeles Monthly'!B8:B10"])
+
+from urllib.error import HTTPError, URLError
+from ship_traffic.los_angeles_monthly import fetch_latest, INDEX, SourceDeferred, main
+class SourceFallbackTests(unittest.TestCase):
+    current = INDEX+"/historical-teu-statistics-2026"
+    following = INDEX+"/historical-teu-statistics-2027"
+    alternate = INDEX+"/Historical-TEU-Statistics-2026"
+    def test_exact_year_skips_failed_index(self):
+        valid=fixture().replace("September", "September")
+        def fetch(url):
+            self.assertEqual(url,self.current)
+            return valid
+        self.assertEqual(fetch_latest(2026,fetch),("2026-09",Decimal("1042652.30"),self.current))
+    def test_index_fallback_keeps_valid_same_year(self):
+        def fetch(url):
+            if url==self.current: raise URLError("test")
+            if url==INDEX: return f'<a href="{self.alternate}">2026</a>'
+            self.assertEqual(url,self.alternate)
+            return fixture()
+        self.assertEqual(fetch_latest(2026,fetch)[2],self.alternate)
+    def test_explicit_not_found_rollover_without_index(self):
+        def fetch(url):
+            if url==self.following: raise HTTPError(url,404,"test",None,None)
+            if url==INDEX: raise URLError("test")
+            self.assertEqual(url,self.current)
+            return fixture()
+        self.assertEqual(fetch_latest(2027,fetch),("2026-09",Decimal("1042652.30"),self.current))
+    def test_transient_failure_does_not_guess_previous_year(self):
+        seen=[]
+        def fetch(url):
+            seen.append(url)
+            raise URLError("unavailable")
+        with self.assertRaisesRegex(SourceDeferred, 'annual URLError; index URLError'): fetch_latest(2027,fetch)
+        self.assertEqual(seen,[self.following,INDEX])
+    def test_bad_data_remains_a_failure(self):
+        def fetch(url):
+            if url==INDEX: raise URLError("test")
+            return fixture(september="999")
+        with self.assertRaisesRegex(ValueError, 'do not reconcile'): fetch_latest(2026,fetch)
+
+    def test_index_old_year_after_transient_current_failure_is_not_fresh(self):
+        def fetch(url):
+            if url==self.following: raise URLError("test")
+            if url==INDEX: return f'<a href="{self.current}">2026</a>'
+            return fixture()
+        with self.assertRaisesRegex(SourceDeferred, "index only older data"): fetch_latest(2027,fetch)
+
+    def test_403_source_only_deferral_marks_summary_and_never_authenticates(self):
+        from unittest.mock import patch, mock_open
+        with patch("ship_traffic.los_angeles_monthly.read_page", side_effect=lambda url: (_ for _ in ()).throw(HTTPError(url,403,"test",None,None))), patch("ship_traffic.los_angeles_monthly._credentials") as auth, patch.dict("os.environ", {"GITHUB_STEP_SUMMARY":"fake-summary"}), patch("builtins.open",mock_open()) as summarize:
+            self.assertEqual(main(),0)
+            auth.assert_not_called()
+            self.assertIn("LA_SOURCE_DEFERRED: annual HTTP 403; index HTTP 403",summarize().write.call_args.args[0])
+            self.assertIn("Kept last verified values and timestamp",summarize().write.call_args.args[0])
+
+    def test_parse_and_google_publication_errors_fail(self):
+        from unittest.mock import patch
+        import sys, types
+        google=types.ModuleType("googleapiclient")
+        discovery=types.ModuleType("googleapiclient.discovery")
+        discovery.build=MagicMock()
+        with patch.dict(sys.modules, {"googleapiclient":google,"googleapiclient.discovery":discovery}), patch("ship_traffic.los_angeles_monthly._credentials"), patch.dict("os.environ", {"GOOGLE_SPREADSHEET_ID":"fake-id"}):
+            with patch("ship_traffic.los_angeles_monthly.fetch_latest",side_effect=ValueError("bad rows")):
+                self.assertEqual(main(),1)
+                discovery.build.assert_not_called()
+            with patch("ship_traffic.los_angeles_monthly.fetch_latest",return_value=("2025-09",Decimal("1042652.30"),"url")), patch("ship_traffic.los_angeles_monthly.refresh",side_effect=HTTPError("url",403,"google-denied",None,None)) as publish:
+                self.assertEqual(main(),1)
+                publish.assert_called_once()

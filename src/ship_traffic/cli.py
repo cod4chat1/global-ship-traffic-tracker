@@ -328,9 +328,12 @@ def run(args: argparse.Namespace) -> int:
         artifacts = write_outputs(project_root, output_dir, payload)
         result: dict[str, object] = {"run_id": run_id, "artifacts": artifacts}
         delivered = False
+        notification_readback_verified = False
         if args.google:
-            result["google"] = deliver(payload, artifacts["screenshot"])
+            delivery = deliver(payload, artifacts["screenshot"])
+            result["google"] = delivery
             delivered = True
+            notification_readback_verified = delivery.get("notification_readback_verified") is True
             sync_run_log(
                 {
                     "run_id": run_id,
@@ -359,6 +362,7 @@ def run(args: argparse.Namespace) -> int:
                 else None
             ),
             "delivered": delivered,
+            "notification_readback_verified": notification_readback_verified,
             "observed_locations": payload["metadata"]["observed_locations"],
             "configured_locations": payload["metadata"]["configured_locations"],
             "failed_feeds": failed_feeds,
