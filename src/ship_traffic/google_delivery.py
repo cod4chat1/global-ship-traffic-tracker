@@ -1519,7 +1519,38 @@ def _verify_recovered_publication(sheets, spreadsheet_id, payload, values):
         raise RuntimeError(f"Publication uncertain: retained-value readback failed; do not retry automatically: {error}") from error
 
 
-def deliver(payload: dict[str, Any], screenshot_path: str | Path) -> dict[str, str]:
+def _daily_alert_readback(sheets, spreadsheet_id, payload, values) -> bool:
+    """Confirm the daily date and the bounded current-condition cells for alerting."""
+    try:
+        expected = values["Current_Conditions"]
+        if not 2 <= len(expected) <= 501:
+            return False
+        response = sheets.spreadsheets().values().batchGet(
+            spreadsheetId=spreadsheet_id,
+            ranges=["'Dashboard'!B7", f"'Current_Conditions'!A1:L{len(expected)}"],
+            valueRenderOption="UNFORMATTED_VALUE", dateTimeRenderOption="FORMATTED_STRING",
+        ).execute().get("valueRanges", [])
+        if len(response) != 2 or response[0].get("values") != [[payload["metadata"]["target_date"]]]:
+            return False
+        actual = response[1].get("values", [])
+        if len(actual) != len(expected) or actual[0] != expected[0][:12]:
+            return False
+        def indexed(rows):
+            entries = {}
+            for row in rows:
+                if len(row) < 2 or not row[1] or row[1] in entries:
+                    raise ValueError("invalid or duplicate current-condition identity")
+                entries[row[1]] = tuple(
+                    "" if len(row) <= i or row[i] is None else row[i]
+                    for i in (0, 5, 10, 11)
+                )
+            return entries
+        return indexed(actual[1:]) == indexed(expected[1:])
+    except Exception:  # Alert guard only; do not retry, rewrite, or undo the acknowledged publish.
+        return False
+
+
+def deliver(payload: dict[str, Any], screenshot_path: str | Path) -> dict[str, str | bool]:
     try:
         from googleapiclient.discovery import build
     except ImportError as error:
@@ -1638,7 +1669,9 @@ def deliver(payload: dict[str, Any], screenshot_path: str | Path) -> dict[str, s
     if recovery:
         _verify_recovered_publication(sheets, spreadsheet_id, payload, values)
     screenshot_url = _upload_screenshot(drive, screenshot_path)
+    alert_readback = _daily_alert_readback(sheets, spreadsheet_id, payload, values)
     return {
+        "notification_readback_verified": alert_readback,
         "spreadsheet_url": (
             f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"
         ),
