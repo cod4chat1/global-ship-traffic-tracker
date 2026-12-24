@@ -85,7 +85,6 @@ jobs:
         if: ${{ !cancelled() && steps.daily_publish.outcome == 'success' }}
         uses: actions/github-script@v7
         env:
-          SPREADSHEET_ID: ${{ secrets.GOOGLE_SPREADSHEET_ID }}
           RUN_RESULT_PATH: artifacts/daily/run_result.json
         with:
           script: |
@@ -130,18 +129,12 @@ jobs:
 
             const runUrl =
               `https://github.com/${owner}/${repo}/actions/runs/${context.runId}`;
-            const sheetUrl =
-              `https://docs.google.com/spreadsheets/d/${process.env.SPREADSHEET_ID}/edit`;
-            const timestamp = new Date().toISOString();
             const body = [
               `@${owner} New ship-traffic data has been published.`,
               "",
-              `- Time: ${timestamp}`,
               `- New observation date: ${runResult.report_date}`,
               `- Coverage: ${runResult.observed_locations}/${runResult.configured_locations} locations`,
-              `- Unavailable feeds: ${(runResult.failed_feeds || []).join(", ") || "none"}`,
               `- [Workflow run](${runUrl})`,
-              `- [Ship traffic dashboard](${sheetUrl})`,
               marker,
             ].join("\n");
 
