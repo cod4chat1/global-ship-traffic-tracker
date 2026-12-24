@@ -8,6 +8,8 @@ import sys
 from datetime import datetime, timezone
 from decimal import Decimal
 from html.parser import HTMLParser
+from ssl import SSLCertVerificationError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
@@ -77,7 +79,67 @@ def latest_published(index_html, current_year, fetch):
             return month, total, url
         except NoPublishedMonth:
             continue
-    raise ValueError("No published month in official year pages")
+    raise NoPublishedMonth("No published month in official year pages")
+
+
+class SourceDeferred(RuntimeError):
+    """Authoritative LA sources unavailable; keep the last published panel."""
+
+
+def unavailable_source(error):
+    if isinstance(error, HTTPError):
+        return error.code in (403, 404, 408, 410, 425, 429) or 500 <= error.code <= 599
+    if isinstance(error, URLError) and isinstance(error.reason, SSLCertVerificationError):
+        return False
+    return isinstance(error, (NoPublishedMonth, URLError, TimeoutError, ConnectionError))
+
+
+def source_label(error):
+    return f"HTTP {error.code}" if isinstance(error, HTTPError) else type(error).__name__
+
+
+def fetch_latest(current_year, fetch):
+    """Use exact official annual URL; fall back to the unchanged index."""
+    canonical = f"{INDEX}/historical-teu-statistics-{current_year}"
+    try:
+        month, total = parse_monthly(fetch(canonical), current_year)
+        return month, total, canonical
+    except (OSError, ValueError) as error:
+        direct_error = error
+
+    can_use_prior = (isinstance(direct_error, NoPublishedMonth)
+                     or (isinstance(direct_error, HTTPError) and direct_error.code in (404, 410)))
+    try:
+        snapshot = latest_published(fetch(INDEX), current_year, fetch)
+        if snapshot[0].startswith(f"{current_year}-") or can_use_prior:
+            return snapshot
+        # The index had only an older year; do not refresh the old dashboard
+        # timestamp because the current annual result was not verified.
+        if unavailable_source(direct_error):
+            raise SourceDeferred(f"annual {source_label(direct_error)}; index only older data")
+        raise direct_error
+    except (OSError, ValueError) as error:
+        indexed_error = error
+
+    # A malformed response is not an availability problem. Conversely an
+    # already validated same-year result above can recover either route.
+    if not unavailable_source(direct_error):
+        raise direct_error
+    if not unavailable_source(indexed_error):
+        raise indexed_error
+    if can_use_prior:
+        previous_year = current_year - 1
+        previous_url = f"{INDEX}/historical-teu-statistics-{previous_year}"
+        try:
+            month, total = parse_monthly(fetch(previous_url), previous_year)
+            return month, total, previous_url
+        except (OSError, ValueError) as error:
+            if not unavailable_source(error):
+                raise
+            raise SourceDeferred(
+                f"annual {source_label(direct_error)}; index {source_label(indexed_error)}; prior year {source_label(error)}"
+            ) from error
+    raise SourceDeferred(f"annual {source_label(direct_error)}; index {source_label(indexed_error)}") from indexed_error
 
 
 def parse_monthly(html, year=2026):
@@ -156,16 +218,34 @@ def refresh(service, spreadsheet_id, month, total, source_url, now):
     return "updated" if changed else "unchanged"
 
 
+def report_source_deferred(error):
+    status = f"LA_SOURCE_DEFERRED: {error}. Kept last verified values and timestamp; no sheet write."
+    print(status)
+    summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as report:
+            report.write(f"\n### Los Angeles monthly: source deferred\n\n{status}\n")
+
+
 def main():
+    stage = "official source"
     try:
         now = datetime.now(timezone.utc)
-        month, total, url = latest_published(read_page(INDEX), now.year, read_page)
+        try:
+            month, total, url = fetch_latest(now.year, read_page)
+        except SourceDeferred as error:
+            report_source_deferred(error)
+            return 0
         if month > now.strftime("%Y-%m"): raise ValueError("Future source month")
+        stage = "sheet publication"
         from googleapiclient.discovery import build
         service = build("sheets", "v4", credentials=_credentials(), cache_discovery=False)
         print("Los Angeles monthly:", refresh(service, os.environ["GOOGLE_SPREADSHEET_ID"], month, total, url, now))
     except Exception as error:
-        print(f"Los Angeles refresh failed ({type(error).__name__}); if a sheet write was attempted, its outcome may be uncertain. Check the panel before retrying.", file=sys.stderr)
+        if stage == "official source":
+            print(f"Los Angeles source validation or status reporting failed ({source_label(error)}); no sheet write attempted.", file=sys.stderr)
+        else:
+            print(f"Los Angeles sheet publication failed ({type(error).__name__}); check readback before retrying.", file=sys.stderr)
         return 1
     return 0
 
